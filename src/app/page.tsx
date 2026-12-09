@@ -37,7 +37,7 @@ const pages = [
   {
     href: "/predictions",
     title: "Predictions vs Observations",
-    desc: "IONIS-AI V22-gamma model accuracy on unseen polar paths",
+    desc: "How IONIS-AI V22-gamma does on unseen polar paths",
     icon: "&#9881;",
   },
 ];

@@ -3,6 +3,39 @@ import predictions from "@/data/3y0k/predictions.json";
 import { BAND_NAMES, BAND_COLORS } from "@/lib/bands";
 import type { Prediction } from "@/lib/types";
 
+// Pearson correlation of two equal-length series.
+function pearson(x: number[], y: number[]): number {
+  const n = x.length;
+  const mx = x.reduce((a, b) => a + b, 0) / n;
+  const my = y.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0, sxx = 0, syy = 0;
+  for (let i = 0; i < n; i++) {
+    sxy += (x[i] - mx) * (y[i] - my);
+    sxx += (x[i] - mx) ** 2;
+    syy += (y[i] - my) ** 2;
+  }
+  return sxy / Math.sqrt(sxx * syy);
+}
+
+const rms = (e: number[]) => Math.sqrt(e.reduce((a, b) => a + b * b, 0) / e.length);
+
+// How well predictions track observations for one source: correlation, RMSE, and the RMSE of
+// simply predicting the mean every time, which a model with skill has to beat. VOACAP is
+// compared by correlation only: its SNR assumes its own transmit power and antennas.
+function skill(rows: Prediction[]) {
+  const obs = rows.map((d) => d.observed_snr);
+  const pred = rows.map((d) => d.predicted_snr_db);
+  const mean = obs.reduce((a, b) => a + b, 0) / obs.length;
+  const v = rows.filter((d) => d.voacap_snr != null && d.voacap_snr > -100);
+  return {
+    n: rows.length,
+    r: pearson(obs, pred),
+    rmse: rms(pred.map((p, i) => p - obs[i])),
+    meanRmse: rms(obs.map((o) => o - mean)),
+    voacapR: pearson(v.map((d) => d.observed_snr), v.map((d) => d.voacap_snr as number)),
+  };
+}
+
 export default function PredictionsPage() {
   const data = predictions as Prediction[];
 
@@ -11,6 +44,10 @@ export default function PredictionsPage() {
   const quiet = rbn.filter((d) => d.kp < 2);
   const storm = rbn.filter((d) => d.kp >= 4);
   const overridden = data.filter((d) => d.overridden);
+  const sources = [
+    { name: "RBN", note: "the source family V22-gamma was trained on; only the region is new", s: skill(rbn) },
+    { name: "PSK Reporter", note: "a source never used in training, so source and paths both change", s: skill(pskr) },
+  ];
 
   // dB-scale storm comparison (3-way with VOACAP)
   const quietDb = {
@@ -51,7 +88,48 @@ export default function PredictionsPage() {
 
       <div className="card">
         <h3 className="text-sm font-medium text-slate-400 mb-4">
-          Storm Impact — 3-Way Comparison (RBN, dB)
+          Does the Model Track Observed SNR?
+        </h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-slate-500 text-left border-b border-slate-700">
+                <th className="pb-2 pr-4">Source</th>
+                <th className="pb-2 pr-4 text-right">Paths</th>
+                <th className="pb-2 pr-4 text-right">IONIS-AI Pearson</th>
+                <th className="pb-2 pr-4 text-right">IONIS-AI RMSE</th>
+                <th className="pb-2 pr-4 text-right">RMSE, predicting the mean</th>
+                <th className="pb-2 pr-4 text-right">VOACAP Pearson</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sources.map(({ name, s }) => (
+                <tr key={name} className="border-b border-slate-800">
+                  <td className="py-2 pr-4 text-slate-200">{name}</td>
+                  <td className="py-2 pr-4 text-right text-slate-400">{s.n.toLocaleString()}</td>
+                  <td className="py-2 pr-4 text-right text-slate-300">{s.r >= 0 ? "+" : ""}{s.r.toFixed(2)}</td>
+                  <td className="py-2 pr-4 text-right text-slate-300">{s.rmse.toFixed(1)} dB</td>
+                  <td className="py-2 pr-4 text-right text-slate-300">{s.meanRmse.toFixed(1)} dB</td>
+                  <td className="py-2 pr-4 text-right text-slate-300">{s.voacapR >= 0 ? "+" : ""}{s.voacapR.toFixed(2)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-xs text-slate-500 mt-3">
+          This is the first out-of-sample test of IONIS-AI V22-gamma: after its training, in a
+          region with no training data. On both sources its predictions don&apos;t correlate with
+          observed SNR, and its RMSE is worse than simply predicting the mean every time, so it
+          shows no skill here. {sources.map(({ name, note }) => `${name}: ${note}.`).join(" ")}{" "}
+          The RBN sample is small, so treat it as indicative. VOACAP is compared by correlation
+          only, because its SNR assumes its own transmit power and antennas; its circuit-failure
+          flags (below &minus;100 dB) are excluded.
+        </p>
+      </div>
+
+      <div className="card">
+        <h3 className="text-sm font-medium text-slate-400 mb-4">
+          Mean SNR by Geomagnetic Condition (RBN, dB)
         </h3>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -63,7 +141,6 @@ export default function PredictionsPage() {
                 <th className="pb-2 pr-4 text-right">IONIS-AI</th>
                 <th className="pb-2 pr-4 text-right">VOACAP</th>
                 <th className="pb-2 pr-4 text-right">IONIS-AI Bias</th>
-                <th className="pb-2 pr-4 text-right">VOACAP Bias</th>
               </tr>
             </thead>
             <tbody>
@@ -83,11 +160,8 @@ export default function PredictionsPage() {
                 <td className="py-2 pr-4 text-right text-slate-300">
                   {quietDb.voacap.toFixed(1)} dB
                 </td>
-                <td className="py-2 pr-4 text-right text-emerald-400">
+                <td className="py-2 pr-4 text-right text-slate-300">
                   {(quietDb.ionis - quietDb.obs) >= 0 ? "+" : ""}{(quietDb.ionis - quietDb.obs).toFixed(1)}
-                </td>
-                <td className="py-2 pr-4 text-right text-amber-400">
-                  {(quietDb.voacap - quietDb.obs) >= 0 ? "+" : ""}{(quietDb.voacap - quietDb.obs).toFixed(1)}
                 </td>
               </tr>
               <tr className="border-b border-slate-800">
@@ -106,43 +180,36 @@ export default function PredictionsPage() {
                 <td className="py-2 pr-4 text-right text-slate-300">
                   {stormDb.voacap.toFixed(1)} dB
                 </td>
-                <td className="py-2 pr-4 text-right text-amber-400">
+                <td className="py-2 pr-4 text-right text-slate-300">
                   {(stormDb.ionis - stormDb.obs) >= 0 ? "+" : ""}{(stormDb.ionis - stormDb.obs).toFixed(1)}
-                </td>
-                <td className="py-2 pr-4 text-right text-red-400">
-                  {(stormDb.voacap - stormDb.obs) >= 0 ? "+" : ""}{(stormDb.voacap - stormDb.obs).toFixed(1)}
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
         <p className="text-xs text-slate-500 mt-3">
-          During quiet conditions (Kp &lt; 2), IONIS-AI tracks observed SNR
-          within 0.2 dB. During the Kp 6.0 storm, observed SNR dropped from
-          19.3 to 12.4 dB. IONIS-AI correctly predicts degradation but
-          underestimates the magnitude (+5.8 dB bias). VOACAP uses
-          monthly-median coefficients and cannot respond to real-time Kp
-          &mdash; this is a design constraint, not a flaw &mdash; and
-          predicts severe band closure (&minus;245.9 dB) for paths that were
-          actually open at reduced signal levels.
+          Means only. A mean close to the observed mean (small bias) doesn&apos;t
+          show the model tracks individual paths; see the correlation above.
+          During the Kp 6.0 storm, observed SNR dropped from 19.3 to 12.4 dB.
+          VOACAP uses monthly-median coefficients and can&apos;t respond to
+          real-time Kp; its mean is shown for reference, not as a comparable
+          bias.
         </p>
         <p className="text-xs text-slate-500 mt-2">
           <strong className="text-slate-400">Note:</strong> Storm sample is
-          anecdotal (n=14), not statistically significant. Bootstrap 95% CI
-          for overall bias: IONIS-AI [&minus;2.68, &minus;1.08] dB, VOACAP
-          [&minus;19.75, &minus;3.82] dB.
+          anecdotal (n=14), not statistically significant.
         </p>
         <p className="text-xs text-slate-500 mt-2">
-          <strong className="text-slate-400">On RMSE:</strong> RMSE omitted
-          from comparisons. VOACAP&apos;s 811 circuit failure flags
-          (&lt; &minus;100 dB) inflate RMSE to 98.3 dB, making it a
-          meaningless comparison metric. Bias and MAE are fairer measures.
+          <strong className="text-slate-400">On RMSE:</strong> IONIS-AI&apos;s
+          RMSE is shown above against predicting the mean. VOACAP&apos;s isn&apos;t,
+          because its SNR is on its own scale and 811 circuit-failure flags
+          (&lt; &minus;100 dB) dominate it.
         </p>
       </div>
 
       <div className="card">
         <h3 className="text-sm font-medium text-slate-400 mb-4">
-          IONIS-AI V22-gamma vs VOACAP — Head-to-Head (RBN)
+          Mean SNR by Band (RBN)
         </h3>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
@@ -154,7 +221,6 @@ export default function PredictionsPage() {
                 <th className="pb-2 pr-4 text-right">IONIS-AI</th>
                 <th className="pb-2 pr-4 text-right">VOACAP</th>
                 <th className="pb-2 pr-4 text-right">IONIS-AI Bias</th>
-                <th className="pb-2 pr-4 text-right">VOACAP Bias</th>
               </tr>
             </thead>
             <tbody>
@@ -166,7 +232,6 @@ export default function PredictionsPage() {
                   const ionisM = bd.reduce((s, d) => s + d.predicted_snr_db, 0) / bd.length;
                   const voacapM = bd.reduce((s, d) => s + (d.voacap_snr ?? 0), 0) / bd.length;
                   const ionisBias = ionisM - obsM;
-                  const voacapBias = voacapM - obsM;
                   return (
                     <tr key={b} className="border-b border-slate-800">
                       <td className="py-2 pr-4">
@@ -182,11 +247,8 @@ export default function PredictionsPage() {
                       <td className="py-2 pr-4 text-right text-slate-300">{obsM.toFixed(1)} dB</td>
                       <td className="py-2 pr-4 text-right text-slate-300">{ionisM.toFixed(1)} dB</td>
                       <td className="py-2 pr-4 text-right text-slate-300">{voacapM.toFixed(1)} dB</td>
-                      <td className={`py-2 pr-4 text-right ${Math.abs(ionisBias) < 5 ? "text-emerald-400" : Math.abs(ionisBias) < 10 ? "text-amber-400" : "text-red-400"}`}>
+                      <td className="py-2 pr-4 text-right text-slate-300">
                         {ionisBias >= 0 ? "+" : ""}{ionisBias.toFixed(1)}
-                      </td>
-                      <td className={`py-2 pr-4 text-right ${Math.abs(voacapBias) < 5 ? "text-emerald-400" : Math.abs(voacapBias) < 10 ? "text-amber-400" : "text-red-400"}`}>
-                        {voacapBias >= 0 ? "+" : ""}{voacapBias.toFixed(1)}
                       </td>
                     </tr>
                   );
@@ -196,10 +258,11 @@ export default function PredictionsPage() {
           </table>
         </div>
         <p className="text-xs text-slate-500 mt-3">
-          IONIS-AI V22-gamma (207K params, trained on 175M signatures) vs VOACAP
-          (NTIA/ITS deterministic ray-tracing engine, CCIR semi-empirical
-          coefficients). Neither system was tuned for Bouvet Island paths.
-          Bias color: green (&lt;5 dB), amber (5-10 dB), red (&gt;10 dB).
+          IONIS-AI V22-gamma (205,621 parameters, trained on 38.8 million rows
+          sampled from WSPR, contest and DXpedition data) and VOACAP (NTIA/ITS
+          deterministic engine, CCIR semi-empirical coefficients). Neither
+          system was tuned for Bouvet Island paths. Means and bias only; see the
+          correlation table for how well predictions track individual paths.
         </p>
       </div>
 
@@ -299,10 +362,9 @@ export default function PredictionsPage() {
           </p>
           <p>
             <strong className="text-slate-200">IONIS-AI V22-gamma</strong> is a
-            neural network (207K parameters) trained on 175 million propagation
-            signatures from WSPR beacons, RBN skimmers, and contest QSOs. It
-            learns propagation patterns directly from observed data rather than
-            from ionospheric models.
+            neural network (205,621 parameters) trained on 38.8 million rows
+            sampled from WSPR, DXpedition and contest data. It learns from
+            observed data rather than from ionospheric models.
           </p>
           <p>
             Bouvet Island at 54&deg;S presents a genuine blind test for both
@@ -311,24 +373,20 @@ export default function PredictionsPage() {
             zero training data from grid JD04.
           </p>
           <p className="text-slate-300">
-            The results show that IONIS-AI tracks observed SNR within a few dB
-            across most bands (overall bias: &minus;1.9 dB), while
-            VOACAP&apos;s predictions diverge significantly at this latitude
-            (overall bias: &minus;11.3 dB), particularly on the low bands
-            where it underestimates propagation and on the high bands where
-            it overestimates.
+            IONIS-AI V22-gamma shows no skill on these paths: its predictions
+            don&apos;t correlate with observed SNR, and its error is larger than
+            predicting the mean every time. Its average bias on RBN is small
+            (&minus;1.9 dB), but an average near the observed average doesn&apos;t
+            mean individual paths are predicted well. VOACAP&apos;s predictions
+            correlate better on the PSK Reporter paths.
           </p>
           <p>
-            This does not diminish VOACAP&apos;s value &mdash; it remains an
-            essential tool and the foundation that the entire HF prediction
-            field is built on. What it suggests is that data-driven approaches
-            may extend prediction accuracy into regions where traditional
-            semi-empirical models have less observational support, such as
-            extreme polar paths. Both approaches are complementary:
-            VOACAP&apos;s deterministic ray-tracing framework provides
-            interpretability and reliability across well-characterized paths,
-            while ML models can generalize from large observational datasets
-            to capture highly dynamic, short-term propagation features.
+            VOACAP remains an essential tool and the foundation the HF
+            prediction field is built on. This test shows that a data-driven
+            model trained without data near a path doesn&apos;t carry over to it:
+            V22-gamma fits the paths it was trained on, not new ones. That is
+            the problem the next IONIS-AI model is being designed to address,
+            and this dataset is one of the tests it will be scored on.
           </p>
           <p className="text-slate-500 mt-3 border-t border-slate-700 pt-3">
             <strong className="text-slate-400">Survivorship bias:</strong>{" "}
